@@ -1,6 +1,6 @@
 {
   "name": "@peerloom/seeder",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "One blind seeder for every PeerLoom app: Holepunch blind-peer plus pairing, admission, storage limits per device, drops and keyrings. Extracted from PearOffice.",
   "main": "index.js",
   "exports": {

@@ -16,7 +16,7 @@ export const manifest = setupManifest({
   volumes: ['main'],
   images: {
     seeder: {
-      source: { dockerTag: 'ghcr.io/peerloomllc/peerloom-seeder:1.0.1' },
+      source: { dockerTag: 'ghcr.io/peerloomllc/peerloom-seeder:1.0.2' },
       arch: ['x86_64'],
     },
   },
