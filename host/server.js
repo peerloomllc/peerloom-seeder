@@ -18,6 +18,8 @@
 //   SEEDER_BUNDLE     the seeder bundle (default: seeder/ in a package, else
 //                     next to bare)
 //   SEEDER_BOOTSTRAP  host:port[,host:port], a test DHT
+//   SEEDER_DHT_PORT   a fixed UDP port for the DHT and swarm, to forward on a
+//                     router or VPN (default: any free port, new each start)
 //   SEEDER_NO_UPDATE_CHECK, SEEDER_UPDATE_LATEST_URL, SEEDER_UPDATE_DELAY
 //                     see updates.js
 
@@ -79,9 +81,11 @@ async function createHost ({
   barePath,
   bundlePath,
   bootstrap = null,
+  dhtPort = null,
   updates = null,
   log = () => {}
 }) {
+  if (dhtPort !== null && !(Number.isInteger(dhtPort) && dhtPort > 0 && dhtPort < 65536)) throw new Error('SEEDER_DHT_PORT must be a number from 1 to 65535')
   fs.mkdirSync(dataDir, { recursive: true })
   const resolved = resolveDashboardPassword({ password, bind: host, dataDir })
   requireSafeBind(host, resolved.password, { envVar: 'SEEDER_PASSWORD' })
@@ -90,7 +94,7 @@ async function createHost ({
 
   const version = readVersion()
   const startedAt = Date.now()
-  const seeder = new SeederProcess({ barePath, bundlePath, dataDir, bootstrap, onLog: (_, line) => log(line) })
+  const seeder = new SeederProcess({ barePath, bundlePath, dataDir, bootstrap, dhtPort, onLog: (_, line) => log(line) })
   const { seederKey } = await seeder.start()
   log('seeder key ' + seederKey)
 
@@ -188,6 +192,7 @@ async function main () {
     bundlePath,
     updates: { packaged },
     bootstrap: env.SEEDER_BOOTSTRAP ? env.SEEDER_BOOTSTRAP.split(',').map((hp) => { const [host, port] = hp.split(':'); return { host, port: Number(port) } }) : null,
+    dhtPort: env.SEEDER_DHT_PORT ? Number(env.SEEDER_DHT_PORT) : null,
     log
   })
   // A service manager or Docker restarts the host if the seeder dies.

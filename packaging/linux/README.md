@@ -36,6 +36,12 @@ the service (`systemctl --user edit peerloom-seeder`, then add
 password, which is printed in the log once
 (`journalctl --user -u peerloom-seeder`) and kept in the data folder.
 
+The seeder picks a new UDP port each time it starts. To forward one port to
+it on a router or VPN, set `SEEDER_DHT_PORT` the same way (for example
+`Environment=SEEDER_DHT_PORT=49737`) and forward that UDP port. Devices on
+strict networks can then reach the seeder directly. The log says which port
+it listens on.
+
 ## Data
 
 In `~/.local/share/peerloom-seeder` unless `SEEDER_DATA` says otherwise.
