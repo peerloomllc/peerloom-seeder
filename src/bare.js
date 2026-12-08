@@ -8,6 +8,8 @@
 //                                               { id, method, args } over stdio, see
 //                                               METHODS below and host/seeder-process.js
 //   --bootstrap host:port[,host:port]           a test DHT instead of the public one
+//   --port <n>                                  a fixed UDP port for the DHT and swarm,
+//                                               for a forwarded port (#25); default: any free one
 //
 // A folder a PearOffice seeder set up (it has pearoffice-state/) opens as is:
 // same seeder key, paired devices and stored files. A new folder starts with
@@ -31,8 +33,9 @@ const ipc = argv.includes('--ipc')
 const bootstrap = opt('--bootstrap')
   ? opt('--bootstrap').split(',').map((hp) => { const [host, port] = hp.split(':'); return { host, port: Number(port) } })
   : null
-if (!dataDir) {
-  console.error('usage: bare seeder.bundle --data <folder> [--ipc] [--bootstrap host:port]')
+const port = opt('--port') ? Number(opt('--port')) : null
+if (!dataDir || (port !== null && !(Number.isInteger(port) && port > 0 && port < 65536))) {
+  console.error('usage: bare seeder.bundle --data <folder> [--ipc] [--bootstrap host:port] [--port 1-65535]')
   Bare.exit(2)
 }
 
@@ -50,7 +53,7 @@ async function main () {
   fs.mkdirSync(dataDir, { recursive: true })
   const stateName = stateNameOf(dataDir)
   const fresh = !exists(dataDir + '/' + stateName)
-  const seeder = await createSeeder({ dataDir, bootstrap, log: say, stateName })
+  const seeder = await createSeeder({ dataDir, bootstrap, log: say, stateName, port })
   if (stateName === 'pearoffice-state') say('opened a PearOffice seeder folder')
   if (fresh) await seeder.setDeviceLimit(DEFAULT_DEVICE_LIMIT)
 

@@ -6,10 +6,11 @@ const { spawn } = require('node:child_process')
 const { EventEmitter } = require('node:events')
 
 class SeederProcess extends EventEmitter {
-  constructor ({ barePath, bundlePath, dataDir, bootstrap = null, onLog }) {
+  constructor ({ barePath, bundlePath, dataDir, bootstrap = null, dhtPort = null, onLog }) {
     super()
     this._args = [bundlePath, '--data', dataDir, '--ipc']
     if (bootstrap) this._args.push('--bootstrap', bootstrap.map((b) => b.host + ':' + b.port).join(','))
+    if (dhtPort) this._args.push('--port', String(dhtPort))
     this._barePath = barePath
     this._onLog = onLog || (() => {})
     this._proc = null
