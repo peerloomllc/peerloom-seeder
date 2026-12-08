@@ -241,61 +241,9 @@ echo "==> Running the verify gate (npm test)..."
 npm test
 _BUILD_SUMMARY="Tests"
 
-# Step 5: release notes from the merged PRs since the last tag.
-echo "==> Writing release notes..."
-HAND_NOTES="notes/release-${APP_VERSION}.md"
-if [ -f "$HAND_NOTES" ]; then
-  echo "    Starting from $HAND_NOTES"
-  cp "$HAND_NOTES" release_notes.md
-else
-  PREV_TAG=$(git tag --sort=-version:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^${RELEASE_TAG}$" | head -1 || echo "")
-  if [ -n "$PREV_TAG" ]; then LOG_RANGE="${PREV_TAG}..HEAD"; echo "    Commits since $PREV_TAG"
-  else LOG_RANGE="HEAD"; echo "    No previous tag - including all commits"; fi
-  declare -A PR_NUM_FOR_SHA
-  if [ -n "$REPO_SLUG" ] && [ -n "$GH_TOKEN" ]; then
-    while IFS='|' read -r sha subject; do
-      if [[ "$subject" =~ Merge\ pull\ request\ #([0-9]+) ]]; then PR_NUM_FOR_SHA["$sha"]="${BASH_REMATCH[1]}"; fi
-    done < <(git log "$LOG_RANGE" --merges --format="%H|%s")
-  fi
-  FEAT_LINES=""
-  FIX_LINES=""
-  OTHER_LINES=""
-  while IFS= read -r sha; do
-    [[ -z "$sha" ]] && continue
-    SUBJECT=$(git log -1 --format="%s" "$sha")
-    TITLE="$SUBJECT"
-    if [[ "$TITLE" =~ ^Merge\ pull\ request\ #[0-9]+\ from\ (.+)$ ]]; then
-      BRANCH_TITLE="${BASH_REMATCH[1]}"
-      PR_NUM="${PR_NUM_FOR_SHA[$sha]:-}"
-      if [ -n "$PR_NUM" ] && [ -n "$REPO_SLUG" ] && [ -n "$GH_TOKEN" ]; then
-        API_TITLE=$(curl -sf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-          "https://api.github.com/repos/${REPO_SLUG}/pulls/${PR_NUM}" 2>/dev/null \
-          | python3 -c "import sys,json; print(json.load(sys.stdin).get('title',''))" 2>/dev/null || echo "")
-        [ -n "$API_TITLE" ] && TITLE="$API_TITLE"
-      fi
-      if [[ "$TITLE" == "$SUBJECT" ]]; then
-        TITLE=$(printf '%s' "$BRANCH_TITLE" | sed -E 's|^[^/]+/||; s|^[^/]+/||; s/[-_]/ /g')
-      fi
-    fi
-    _add_entry "$TITLE" ""
-  done < <(git log "$LOG_RANGE" --merges --format="%H" --reverse)
-  NOTES="## What's Changed\n\n"
-  if [ -z "$FEAT_LINES" ] && [ -z "$FIX_LINES" ] && [ -z "$OTHER_LINES" ]; then
-    NOTES="${NOTES}No commits since last release.\n"
-  else
-    [ -n "$FEAT_LINES" ] && NOTES="${NOTES}### ✨ Improvements\n\n${FEAT_LINES}\n"
-    [ -n "$FIX_LINES"  ] && NOTES="${NOTES}### 🐛 Bug Fixes\n\n${FIX_LINES}\n"
-    [ -n "$OTHER_LINES" ] && NOTES="${NOTES}### 🔧 Other\n\n${OTHER_LINES}\n"
-  fi
-  printf "%b" "$NOTES" > release_notes.md
-fi
-sed -i 's/\*\*//g' release_notes.md
-echo "    Opening release notes in vi (write them for the people running the seeder, rule 13)..."
-vi release_notes.md
-echo "--- Release notes ---"
-cat release_notes.md
-echo "---"
-_confirm "Release notes look good?"
+# Step 5: release notes (the shared step: notes/release-<v>.md if present,
+# otherwise merged PRs since the last tag, squash-merged ones included).
+release_write_notes
 node scripts/release/bump.js --notes release_notes.md
 
 # Steps 5b-5d: the slow builds, best effort, after the notes. They run in
