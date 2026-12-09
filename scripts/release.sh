@@ -486,12 +486,34 @@ if ! $SKIP_START9 && [ -n "$START9_S9PK" ] && $PUBLISH_GITHUB; then
     sed -i "\#^/*package/v1/$APP_ID.s9pk #d" "$_site/_redirects"
     printf '/package/v1/%s.s9pk  %s  302\n//package/v1/%s.s9pk  %s  302\n' "$APP_ID" "$_url" "$APP_ID" "$_url" >> "$_site/_redirects"
     git -C "$_site" diff --stat
-    if _ask "Open the website PR for the StartOS registry ($APP_VERSION)? (Merging it publishes.)" y; then
+    # The website PR is the publish step: Start9 boxes only see the new version
+    # once it is merged (1.0.1 and 1.0.2 sat unmerged), so merge it here.
+    if _ask "Publish $APP_VERSION to the StartOS registry? (Opens and merges a website PR.)" y; then
       git -C "$_site" commit -qam "StartOS registry: PeerLoom Seeder $APP_VERSION"
       git -C "$_site" push -q -f origin "registry/$APP_ID-$APP_VERSION"
-      (cd "$_site" && gh pr create --title "StartOS registry: PeerLoom Seeder $APP_VERSION" \
+      _reg_pr=$(cd "$_site" && gh pr create --title "StartOS registry: PeerLoom Seeder $APP_VERSION" \
         --body "$APP_ID $APP_VERSION:0 in registry/0.4/index.json and its s9pk redirect to the $RELEASE_TAG release asset.") \
-        || echo "    WARNING: could not open the website PR."
+        || { _reg_pr=""; echo "    WARNING: could not open the website PR."; }
+      if [ -n "$_reg_pr" ]; then
+        if (cd "$_site" && gh pr merge "$_reg_pr" --squash --delete-branch >/dev/null); then
+          echo "    Merged $_reg_pr."
+          # Older registry PRs for this app are replaced by this one.
+          (cd "$_site" && gh pr list --state open --search "StartOS registry: PeerLoom Seeder in:title" --json number,title \
+            -q '.[] | select((.title | test("^StartOS registry: PeerLoom Seeder [0-9.]+$")) and .title != "StartOS registry: PeerLoom Seeder '"$APP_VERSION"'") | .number' \
+            | while read -r _old; do gh pr close "$_old" -c "Replaced by $_reg_pr." >/dev/null && echo "    Closed old registry PR #$_old."; done) || true
+          _live=""
+          for _i in $(seq 1 20); do
+            _live=$(curl -fsS https://peerloomllc.com/registry/0.4/index.json 2>/dev/null | grep -c "\"$APP_VERSION:0\"" || true)
+            [ "${_live:-0}" -gt 0 ] && break; sleep 15
+          done
+          if [ "${_live:-0}" -gt 0 ]; then echo "    StartOS registry is live with $APP_VERSION."
+          else echo "    WARNING: the live registry does not list $APP_VERSION yet; check https://peerloomllc.com/registry/0.4/index.json"; fi
+        else
+          echo "    WARNING: could not merge $_reg_pr. Merge it by hand, or Start9 boxes will not see $APP_VERSION."
+        fi
+      fi
+    else
+      echo "    Not published. Start9 boxes will not see $APP_VERSION until the registry is updated."
     fi
   else
     echo "    WARNING: building the StartOS registry entry failed - refresh it by hand."

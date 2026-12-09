@@ -206,7 +206,7 @@ repo, the GitHub release with `.sha256` files (`RELEASES_REPO` in
 `scripts/app.conf`), the
 image on ghcr, a PeerLoom community store PR (the first release adds the
 app), the official Umbrel store bump once listed, the StartOS registry PR on
-the website and a Nostr note (needs `SIGN_WITH` in `scripts/.env`). Each
+the website (merged by the release, which then checks the live registry) and a Nostr note (needs `SIGN_WITH` in `scripts/.env`). Each
 publish step asks first; `--skip-<target>` leaves one out.
 
 Branding is in `assets/`: `icon.svg` (exported by `scripts/icons.sh`) and
