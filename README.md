@@ -105,7 +105,7 @@ Windows (plan: suite `proposals/2026-10-12-peerloom-seeder-product.md`).
 Two processes:
 
 - **The seeder**, `src/bare.js`, run by the Bare runtime from a `bare-pack`
-  bundle, so the native addons and hypercore patches match the apps.
+  bundle, so the native addons match the apps.
   `node scripts/build-bare.js [platform-arch]` puts the runtime and bundle in
   `dist/<platform>-<arch>/`. With `--ipc` it answers newline JSON
   `{ id, method, args }` on stdio: `status`, `pair`, `devices`,
