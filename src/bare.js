@@ -18,7 +18,6 @@
 // Stores encrypted data only. It never receives a space's key.
 
 const b4a = require('b4a')
-require('./patches/hypercoreSnapshot').applySnapshotFlushFix(require('hypercore/lib/session-state'))
 
 const fs = require('bare-fs')
 const { createSeeder } = require('./seeder')
