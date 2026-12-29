@@ -44,7 +44,10 @@ First built as PearOffice's seeder. The plan is in the suite root,
   catch up on those blocks from the seeder alone. PearCircle uses it for
   location history.
 - **Keyrings.** A small sealed record per person, so a device restored from a
-  recovery phrase can find its spaces again. Optional.
+  recovery phrase can find its spaces again. Optional. Anyone who knows a
+  record's address, a secret of 32 bytes, can fetch it and see its
+  size and how often it changed, but cannot read it. This is on purpose: a
+  restored device is not paired yet when it asks.
 - **App labels.** A device can send a label ("PearList") for the dashboard,
   which groups devices by it. Apps for sensitive data send none. The person
   running the seeder can also give a device a name (`setDeviceName`).
