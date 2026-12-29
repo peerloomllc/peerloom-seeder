@@ -5,6 +5,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
+const http = require('node:http')
 const path = require('node:path')
 const createTestnet = require('@hyperswarm/testnet')
 const { pair } = require('..')
@@ -121,6 +122,17 @@ test('dashboard host', async (t) => {
     const res = await fetch(local.url + '/api/status')
     assert.equal(res.status, 200)
     assert.ok(!fs.readdirSync(dir).some((f) => /password/i.test(f)))
+
+    // fetch cannot set Host, so ask with http.
+    const port = new URL(local.url).port
+    const ask = (headers, method = 'GET', route = '/api/status') => new Promise((resolve, reject) => {
+      http.request({ host: '127.0.0.1', port, path: route, method, headers }, (r) => { r.resume(); resolve(r.statusCode) }).on('error', reject).end()
+    })
+    for (const name of ['127.0.0.1', 'localhost', '[::1]']) assert.equal(await ask({ host: name + ':' + port }), 200, name)
+    assert.equal(await ask({ host: 'localhost:' + port, origin: 'http://localhost:' + port }), 200)
+    for (const name of ['example.com', 'localhost.example.com', '127.0.0.1.example.com', '192.168.1.5']) assert.equal(await ask({ host: name + ':' + port }), 403, name)
+    for (const origin of ['https://example.com', 'null']) assert.equal(await ask({ host: 'localhost:' + port, origin }, 'POST', '/api/pair'), 403, origin)
+    assert.equal(await ask({ host: 'example.com' }, 'GET', '/'), 403, 'the page too')
   })
 
   await t.test('folderBytes counts nested files', async () => {

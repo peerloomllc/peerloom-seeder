@@ -73,6 +73,21 @@ async function folderBytes (dir) {
   return n
 }
 
+// Without a password the dashboard answers only requests addressed to this computer and
+// sent from its own page. With one, the session cookie does that job, and the address can
+// be umbrel.local or a LAN IP. Same check as PearTune and PearCinema (host/ui/server.js).
+function isLoopbackName (value) {
+  const name = String(value || '').trim().toLowerCase()
+  const host = name.startsWith('[') ? name.slice(0, name.indexOf(']') + 1) : name.split(':')[0]
+  return host === 'localhost' || host === '[::1]' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
+}
+
+function sameHostRequest (req) {
+  if (!isLoopbackName(req.headers.host)) return false
+  if (req.headers.origin === undefined) return true
+  try { return isLoopbackName(new URL(req.headers.origin).hostname) } catch { return false }
+}
+
 async function createHost ({
   dataDir,
   host = '127.0.0.1',
@@ -137,6 +152,7 @@ async function createHost ({
       res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
       res.end(body)
     }
+    if (!auth.enabled && !sameHostRequest(req)) return send(403, 'text/plain', 'Open http://127.0.0.1:' + server.address().port + ' on the computer PeerLoom Seeder runs on.')
     if (req.method === 'GET' && url === '/fonts.css') return send(200, 'text/css', FONT_CSS)
     if (req.method === 'GET' && url === '/icon.png') return send(200, 'image/png', icon)
     if (req.method === 'GET' && appIcons.has(url)) {
