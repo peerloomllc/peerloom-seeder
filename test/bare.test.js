@@ -101,7 +101,7 @@ test('bare seeder over ipc', async (t) => {
     await again.stop()
   })
 
-  await t.test('a PearOffice seeder folder opens as is', async () => {
+  await t.test('a PearOffice seeder folder opens as is, with the usual limit if it had none', async () => {
     const poDir = dirs.make()
     const B = device(testnet.bootstrap, dirs.make())
     open.push(() => B.close())
@@ -115,11 +115,17 @@ test('bare seeder over ipc', async (t) => {
     assert.equal(s.seederKey, key)
     const st = await s.call('status')
     assert.equal(st.stateName, 'pearoffice-state')
-    assert.equal(st.deviceLimitBytes, null) // no default forced on an existing seeder
+    assert.equal(st.deviceLimitBytes, 25e9)
     const [d] = await s.call('devices')
     assert.equal(d.deviceKey, B.key)
     assert.equal(d.app, 'PearOffice')
     assert.ok(!fs.existsSync(poDir + '/seeder-state'))
     assert.ok(logs.includes('opened a PearOffice seeder folder'))
+
+    await s.call('limit', { bytes: null })
+    await s.stop()
+    const again = await start(poDir)
+    assert.equal((await again.call('status')).deviceLimitBytes, null, 'its owner turned it off')
+    await again.stop()
   })
 })

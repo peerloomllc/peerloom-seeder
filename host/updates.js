@@ -12,12 +12,14 @@
 // - Linux: the launcher updates (`peerloom-seeder update`), so the dashboard
 //   says to run that.
 //
-// SEEDER_UPDATE_LATEST_URL points the check at another release list (tests);
+// SEEDER_UPDATE_LATEST_URL points the check at another release list and
+// SEEDER_UPDATE_KEY at another signing key (tests);
 // SEEDER_UPDATE_DELAY is the first check's delay in seconds (default 60).
 
 const fs = require('node:fs')
+const path = require('node:path')
 const { createUpdateChecker } = require('./vendor/peerloom-host/update-check')
-const { UpdateApplier } = require('./vendor/peerloom-host/update-apply')
+const { UpdateApplier, signedDigest, sha256File } = require('./vendor/peerloom-host/update-apply')
 
 const PKG_REQUESTS = '/Library/Application Support/PeerLoom Seeder/updates/requests'
 
@@ -53,7 +55,7 @@ function createUpdates ({ version, packaged, log = () => {}, env = process.env, 
   const firstDelayMs = Number(env.SEEDER_UPDATE_DELAY ?? 60) * 1000
   const { checker, reason } = createUpdateChecker({ config, currentVersion: version, env, firstDelayMs, log: (what, data) => log(what + ' ' + JSON.stringify(data)) })
   if (!checker) log('update check off (' + reason + ')')
-  const applier = new UpdateApplier({ config, getUpdate: () => checker && checker.get(), log: (what, data) => log(what + ' ' + JSON.stringify(data)) })
+  const applier = new UpdateApplier({ config: { ...config, signingKey: env.SEEDER_UPDATE_KEY || undefined }, getUpdate: () => checker && checker.get(), log: (what, data) => log(what + ' ' + JSON.stringify(data)) })
   const apply = canApply({ packaged })
 
   return {
@@ -73,4 +75,13 @@ function createUpdates ({ version, packaged, log = () => {}, env = process.env, 
   }
 }
 
-module.exports = { createUpdates, CONFIG, PKG_REQUESTS }
+// For the Linux launcher and updater-helper.sh: throws unless the signed
+// checksum beside the file (<file>.sha256 and <file>.sha256.sig) matches it.
+async function verifyDownload (file, signingKey) {
+  const sidecar = fs.readFileSync(file + '.sha256', 'utf8')
+  const signature = fs.readFileSync(file + '.sha256.sig', 'utf8')
+  const want = signedDigest({ name: path.basename(file), sidecar, signature, signingKey })
+  if (await sha256File(file) !== want) throw new Error('the checksum does not match')
+}
+
+module.exports = { createUpdates, verifyDownload, CONFIG, PKG_REQUESTS }

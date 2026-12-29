@@ -52,9 +52,11 @@ async function main () {
   fs.mkdirSync(dataDir, { recursive: true })
   const stateName = stateNameOf(dataDir)
   const fresh = !exists(dataDir + '/' + stateName)
-  const seeder = await createSeeder({ dataDir, bootstrap, log: say, stateName, port })
+  const freeBytes = () => { const s = fs.statfsSync(dataDir); return s.bavail * s.bsize }
+  const seeder = await createSeeder({ dataDir, bootstrap, log: say, stateName, port, freeBytes })
   if (stateName === 'pearoffice-state') say('opened a PearOffice seeder folder')
-  if (fresh) await seeder.setDeviceLimit(DEFAULT_DEVICE_LIMIT)
+  // PearOffice's seeder had no limit unless its owner chose one.
+  if (fresh || (stateName === 'pearoffice-state' && !seeder.limitChosen)) await seeder.setDeviceLimit(DEFAULT_DEVICE_LIMIT)
 
   // A device by its full key or a unique start of it.
   async function deviceKeyOf (prefix) {

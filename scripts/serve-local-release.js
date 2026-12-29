@@ -6,6 +6,7 @@
 //
 // then point the app at it:
 //   SEEDER_UPDATE_LATEST_URL=http://127.0.0.1:<port>/latest
+const crypto = require('crypto')
 const fs = require('fs')
 const http = require('http')
 const path = require('path')
@@ -31,10 +32,20 @@ function serveRelease ({ version, dir, port = 0, host = '127.0.0.1' }) {
   return new Promise((resolve) => server.listen(port, host, () => resolve(server)))
 }
 
+// A throwaway signing key for such a release. `key` goes in SEEDER_UPDATE_KEY;
+// sign(file) signs <file>.sha256 the way release.sh does.
+function testSigner () {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519')
+  return {
+    key: publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
+    sign: (file) => fs.writeFileSync(file + '.sha256.sig', crypto.sign(null, fs.readFileSync(file + '.sha256'), privateKey).toString('base64'))
+  }
+}
+
 if (require.main === module) {
   const [version, dir, port] = process.argv.slice(2)
   if (!version || !dir) { console.error('usage: node scripts/serve-local-release.js <version> <folder> [port]'); process.exit(1) }
   serveRelease({ version, dir: path.resolve(dir), port: Number(port || 0) }).then((s) => console.log('release ' + version + ' at http://127.0.0.1:' + s.address().port + '/latest'))
 }
 
-module.exports = { serveRelease }
+module.exports = { serveRelease, testSigner }

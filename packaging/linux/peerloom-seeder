@@ -11,6 +11,7 @@
 #                                      also after a reboot (systemd user service)
 #   peerloom-seeder remove-service     stop that
 #   peerloom-seeder update             install the newest release over this one
+#   peerloom-seeder password           show the dashboard password
 #
 # Data goes to $SEEDER_DATA, or ~/.local/share/peerloom-seeder. The other
 # SEEDER_* settings are listed in host/server.js. While it runs it checks for
@@ -80,19 +81,17 @@ restart_service () {
   fi
 }
 
-# Download release asset $1 into $tmp and check it against its .sha256.
-# Sets $file and $want.
+# Download release asset $1 into $tmp and check that we signed it. Sets $file.
 fetch () {
   url="$(asset_url "$json" "$1")"
   sha_url="$(asset_url "$json" "$1.sha256")"
-  if [ -z "$url" ] || [ -z "$sha_url" ]; then say "release $latest has no $1 with a .sha256; nothing changed"; exit 1; fi
+  sig_url="$(asset_url "$json" "$1.sha256.sig")"
+  if [ -z "$url" ] || [ -z "$sha_url" ] || [ -z "$sig_url" ]; then say "release $latest has no signed $1; nothing changed"; exit 1; fi
   say "downloading $latest"
   file="$tmp/$1"
-  curl -fsSL --max-time 600 -o "$file" "$url" && curl -fsSL --max-time 60 -o "$tmp/sum" "$sha_url" || { say "download failed; nothing changed"; exit 1; }
-  # Nothing is installed unless the download matches the published checksum.
-  want="$(grep -oE '[0-9a-fA-F]{64}' "$tmp/sum" | head -n 1 | tr 'A-F' 'a-f')"
-  got="$(sha256sum "$file" | cut -d' ' -f1)"
-  if [ -z "$want" ] || [ "$want" != "$got" ]; then say "checksum does not match; nothing changed"; exit 1; fi
+  curl -fsSL --max-time 600 -o "$file" "$url" && curl -fsSL --max-time 60 -o "$file.sha256" "$sha_url" && curl -fsSL --max-time 60 -o "$file.sha256.sig" "$sig_url" || { say "download failed; nothing changed"; exit 1; }
+  # SEEDER_UPDATE_KEY is another signing key, for tests.
+  "$here/node" "$here/host/server.js" verify "$file" ${SEEDER_UPDATE_KEY:+"$SEEDER_UPDATE_KEY"} || { say "nothing changed"; exit 1; }
 }
 
 FILES="bare seeder host node VERSION peerloom-seeder peerloom-seeder.service README.md LICENSE.txt THIRD-PARTY-NOTICES.txt licenses"
@@ -112,11 +111,12 @@ update () {
   case "$kind" in
     deb)
       fetch "peerloom-seeder_${latest}_$debarch.deb"
-      # The helper runs as root through pkexec (the .deb's polkit rule lets this
-      # user run it without a password), checks the checksum again and installs.
-      chmod 0644 "$file"
-      chmod 0755 "$tmp"
-      pkexec "$here/updater-helper.sh" "$file" "$want" "$(id -un)" "$latest" || { say "the install did not finish; nothing changed"; exit 1; }
+      # The helper checks the download again as root and installs it. sudo in a
+      # terminal, because pkexec refuses the right password over ssh ("No
+      # session for cookie"); pkexec opens a window where there is no terminal.
+      say "installing it needs your password"
+      if [ -t 0 ] && command -v sudo >/dev/null 2>&1; then root=sudo; else root=pkexec; fi
+      "$root" "$here/updater-helper.sh" "$file" "$(id -un)" || { say "the install did not finish; nothing changed"; exit 1; }
       say "installed $latest"
       ;;
     appimage)
@@ -188,13 +188,22 @@ open_dashboard () {
   fi
 }
 
+show_password () {
+  file="${SEEDER_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/peerloom-seeder}/dashboard-password"
+  if [ -n "$SEEDER_PASSWORD" ]; then echo "$SEEDER_PASSWORD"
+  elif [ -s "$file" ]; then cat "$file"
+  else say "no password is set: the dashboard only opens on this computer, at http://127.0.0.1:$port"
+  fi
+}
+
 case "$1" in
   update) update; exit $? ;;
+  password) show_password; exit $? ;;
   open) open_dashboard; exit $? ;;
   install-service) install_service; exit $? ;;
   remove-service) remove_service; exit $? ;;
   ""|run) ;;
-  *) echo "usage: peerloom-seeder [run | open | install-service | remove-service | update]"; exit 2 ;;
+  *) echo "usage: peerloom-seeder [run | open | install-service | remove-service | update | password]"; exit 2 ;;
 esac
 
 export SEEDER_DATA="${SEEDER_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/peerloom-seeder}"

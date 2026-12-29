@@ -329,6 +329,7 @@ _have=()
 for _f in "${ARTIFACTS[@]}"; do
   if [ -f "$_f" ]; then
     ( cd "$(dirname "$_f")" && sha256sum "$(basename "$_f")" > "$(basename "$_f").sha256" )
+    release_sign_checksum "$_f"
     _have+=("$_f")
   else
     echo "    WARNING: expected $_f, not found."
@@ -372,7 +373,7 @@ git push "$GIT_REMOTE" "$RELEASE_TAG" || echo "    Tag already on remote"
 # Step 7: the GitHub release.
 if $PUBLISH_GITHUB && [ ${#ARTIFACTS[@]} -gt 0 ]; then
   RELEASE_ASSETS=()
-  for _a in "${ARTIFACTS[@]}"; do RELEASE_ASSETS+=("$_a"); [ -f "${_a}.sha256" ] && RELEASE_ASSETS+=("${_a}.sha256"); done
+  for _a in "${ARTIFACTS[@]}"; do RELEASE_ASSETS+=("$_a"); [ -f "${_a}.sha256" ] && RELEASE_ASSETS+=("${_a}.sha256"); [ -f "${_a}.sha256.sig" ] && RELEASE_ASSETS+=("${_a}.sha256.sig"); done
   echo ""
   echo "    Repo   : $RELEASES_REPO"
   echo "    Tag    : $RELEASE_TAG"
@@ -540,7 +541,7 @@ else
   NOTE_CONTENT=$(cat "$NOSTR_DRAFT"); rm -f "$NOSTR_DRAFT"
   echo "$NOTE_CONTENT" | sed 's/^/      /'
   _confirm "Post this note to Nostr?"
-  nak event --sec "$SIGN_WITH" -k 1 -c "$NOTE_CONTENT" "${NOSTR_RELAYS[@]}" \
+  NOSTR_SECRET_KEY="$SIGN_WITH" nak event -k 1 -c "$NOTE_CONTENT" "${NOSTR_RELAYS[@]}" \
     && echo "    Nostr announcement posted." \
     || echo "    WARNING: Nostr publish failed (the release itself is done)."
 fi

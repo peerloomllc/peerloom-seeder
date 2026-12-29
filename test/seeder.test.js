@@ -186,3 +186,11 @@ test('links parse in both styles', () => {
   assert.throws(() => protocol.parseSeederLink('https://example.com'))
   assert.notDeepEqual(protocol.pairTopic(rv, 'peerloom'), protocol.pairTopic(rv, 'pearoffice'))
 })
+
+test('the seeder stays off the last 5 GB of the disk and never clears to make room', async () => {
+  for (const [free, max] of [[1e12, 100e9], [20e9, 15e9], [5e9, 0], [1e9, 0]]) {
+    const s = await createSeeder({ dataDir: tmpDir(), bootstrap: [], freeBytes: () => free })
+    assert.equal(s.peer.maxBytes, max)
+    await s.close()
+  }
+})
