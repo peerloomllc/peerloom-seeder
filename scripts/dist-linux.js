@@ -5,7 +5,7 @@
 // x64 one where nothing from the checkout is around and checks it (from
 // PearOffice's dist-seeder.js): it starts, its dashboard answers, it says a
 // newer (fake, local) release is out, `update` refuses a download whose
-// checksum does not match and installs one that does.
+// checksum or signature does not match and installs one where both do.
 //
 // Usage: node scripts/dist-linux.js [x64|arm64]   (default both)
 const crypto = require('crypto')
@@ -37,7 +37,7 @@ async function pack (arch) {
 function fail (what) { console.error('not ok - ' + what); process.exit(1) }
 
 async function smoke ({ name, file }) {
-  const { serveRelease } = require('./serve-local-release')
+  const { serveRelease, testSigner } = require('./serve-local-release')
   const next = version.replace(/\d+$/, (n) => String(Number(n) + 1))
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'peerloom-seeder-pkg-'))
   const unpack = (into) => { fs.mkdirSync(into, { recursive: true }); execFileSync('tar', ['xzf', file], { cwd: into }); return path.join(into, name) }
@@ -50,10 +50,14 @@ async function smoke ({ name, file }) {
   fs.mkdirSync(releaseDir)
   execFileSync('tar', ['czf', path.join(releaseDir, nextName + '.tar.gz'), nextName], { cwd: path.join(scratch, 'build') })
   const digest = crypto.createHash('sha256').update(fs.readFileSync(path.join(releaseDir, nextName + '.tar.gz'))).digest('hex')
-  const writeSum = (hex) => fs.writeFileSync(path.join(releaseDir, nextName + '.tar.gz.sha256'), hex + '  ' + nextName + '.tar.gz\n')
+  const signer = testSigner()
+  const writeSum = (hex) => {
+    fs.writeFileSync(path.join(releaseDir, nextName + '.tar.gz.sha256'), hex + '  ' + nextName + '.tar.gz\n')
+    signer.sign(path.join(releaseDir, nextName + '.tar.gz'))
+  }
 
   const server = await serveRelease({ version: next, dir: releaseDir })
-  const env = { ...process.env, SEEDER_UPDATE_LATEST_URL: 'http://127.0.0.1:' + server.address().port + '/latest', SEEDER_UPDATE_DELAY: '0' }
+  const env = { ...process.env, SEEDER_UPDATE_LATEST_URL: 'http://127.0.0.1:' + server.address().port + '/latest', SEEDER_UPDATE_DELAY: '0', SEEDER_UPDATE_KEY: signer.key }
   delete env.SEEDER_NO_UPDATE_CHECK
   writeSum(digest)
   try {
@@ -82,24 +86,27 @@ async function smoke ({ name, file }) {
     })
     console.log('ok - packaged seeder (linux-x64) starts, its dashboard answers and it says ' + next + ' is out')
 
-    const run = (dir) => new Promise((resolve) => {
-      const p = spawn(path.join(dir, 'peerloom-seeder'), ['update'], { env })
+    const run = (dir, key = signer.key) => new Promise((resolve) => {
+      const p = spawn(path.join(dir, 'peerloom-seeder'), ['update'], { env: { ...env, SEEDER_UPDATE_KEY: key } })
       let out = ''
       p.stdout.on('data', (d) => { out += d })
+      p.stderr.on('data', (d) => { out += d })
       p.on('exit', (code) => resolve({ code, out }))
     })
     const readVersion = (dir) => fs.readFileSync(path.join(dir, 'VERSION'), 'utf8').trim()
     writeSum('0'.repeat(64))
     const bad = await run(app)
-    if (bad.code === 0 || !bad.out.includes('checksum does not match') || readVersion(app) !== version) fail('update with a wrong checksum was not refused:\n' + bad.out)
+    if (bad.code === 0 || !bad.out.includes('does not match') || readVersion(app) !== version) fail('update with a wrong checksum was not refused:\n' + bad.out)
     writeSum(digest)
+    const foreign = await run(app, '')
+    if (foreign.code === 0 || !foreign.out.includes('not signed by PeerLoom') || readVersion(app) !== version) fail('update signed by someone else was not refused:\n' + foreign.out)
     const good = await run(app)
     if (good.code !== 0 || readVersion(app) !== next) fail('update did not install ' + next + ':\n' + good.out)
     execFileSync(path.join(app, 'node'), ['-e', '0'])
     execFileSync(path.join(app, 'bare'), ['-e', '0'])
     const again = await run(app)
     if (!again.out.includes('already up to date')) fail('a second update did not say up to date:\n' + again.out)
-    console.log('ok - packaged seeder updates itself to ' + next + ' and refuses a bad checksum')
+    console.log('ok - packaged seeder updates itself to ' + next + ' and refuses a bad checksum or signature')
   } finally {
     server.close()
     fs.rmSync(scratch, { recursive: true, force: true })

@@ -1,7 +1,6 @@
 #!/bin/bash
 # Debian postinst (from PearCircle's seeder): installs and starts the PeerLoom
-# Seeder systemd user service for the user who ran the install, and the
-# polkit rule that lets that user run updater-helper.sh without a password.
+# Seeder systemd user service for the user who ran the install.
 # dpkg runs this as root; $SUDO_USER names the person behind `sudo apt install`.
 # Nothing in here may fail the install.
 set -e
@@ -15,24 +14,12 @@ refresh_desktop_caches () {
   return 0
 }
 
-install_updater () {
-  ( set +e
-    chown root:root "$INSTALL_ROOT/updater-helper.sh"
-    chmod 0755 "$INSTALL_ROOT/updater-helper.sh"
-    if [ -d /etc/polkit-1/rules.d ]; then
-      sed "s|__USER__|$1|g" "$INSTALL_ROOT/updater-helper.rules.in" > /etc/polkit-1/rules.d/49-peerloom-seeder-updater.rules
-      chmod 0644 /etc/polkit-1/rules.d/49-peerloom-seeder-updater.rules
-    else
-      echo "peerloom-seeder: no polkit rules folder; 'peerloom-seeder update' will ask for your password."
-    fi
-  ) || true
-  return 0
-}
-
 refresh_desktop_caches
+# Up to 1.0.2 a rule let updater-helper.sh run without a password.
+rm -f /etc/polkit-1/rules.d/49-peerloom-seeder-updater.rules
 
 # An update through updater-helper.sh (pkexec) has no SUDO_USER: the service
-# and rule are already in place and the helper restarts the service itself.
+# is already in place and the helper restarts it itself.
 TARGET_USER="${SUDO_USER:-}"
 if [ -z "$TARGET_USER" ] || [ "$TARGET_USER" = "root" ]; then
   # $2 is the version being upgraded from, empty on a first install.
@@ -58,5 +45,4 @@ if runuser -u "$TARGET_USER" -- systemctl --user enable peerloom-seeder.service 
 else
   echo "peerloom-seeder: installed. As $TARGET_USER, run: peerloom-seeder install-service"
 fi
-install_updater "$TARGET_USER"
 exit 0

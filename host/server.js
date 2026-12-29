@@ -31,7 +31,7 @@ const { SeederProcess } = require('./seeder-process')
 const { toSvg } = require('../src/qr')
 const { FONT_CSS } = require('./fonts')
 const { createDashboardAuth, requireSafeBind, resolveDashboardPassword, PASSWORD_FILE } = require('./vendor/peerloom-host/dashboard-auth')
-const { createUpdates } = require('./updates')
+const { createUpdates, verifyDownload } = require('./updates')
 
 const root = path.join(__dirname, '..')
 const page = fs.readFileSync(path.join(__dirname, 'index.html'))
@@ -221,7 +221,10 @@ async function main () {
 }
 
 if (require.main === module) {
-  main().catch((err) => {
+  // `server.js verify <file> [key]` checks a downloaded update and exits.
+  const [cmd, file, signingKey] = process.argv.slice(2)
+  const run = cmd === 'verify' ? verifyDownload(file, signingKey) : main()
+  run.catch((err) => {
     console.error('[peerloom-seeder] failed:', err && err.message)
     process.exit(1)
   })

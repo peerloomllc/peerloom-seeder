@@ -122,11 +122,20 @@ Two processes:
   on 127.0.0.1, `SEEDER_PASSWORD` or a generated password elsewhere.
   Settings are environment variables, listed at the top of the file.
 
-A new data folder starts with a storage limit of 25 GB per device. A folder
+A new data folder starts with a storage limit of 25 GB per device. The seeder
+as a whole holds up to 100 GB and stays off the last 5 GB of the disk; at that
+point it clears what has been idle longest. A folder
 a PearOffice seeder set up (`pearoffice-state/`) opens as is: same seeder
-key, devices and files, and no limit added.
+key, devices and files, with the 25 GB limit unless its owner set or removed one.
 
 `npm run dashboard` builds and runs it with data in `~/.peerloom-seeder`.
+
+### Updates
+
+`release.sh` signs the `.sha256` of every file it publishes
+(`<file>.sha256.sig`, `release_sign_checksum` in peerloom-release). The
+dashboard (Windows, macOS) and `peerloom-seeder update` (Linux) install a
+download only when that signature and the checksum are good.
 
 ### Packages
 
@@ -139,16 +148,16 @@ the page and icon), optionally a pinned Node, the licences and
 - **Linux download:** `npm run dist:linux` builds
   `dist/pkg/peerloom-seeder-<version>-linux-{x64,arm64}.tar.gz` with a
   `.sha256` each, from `packaging/linux/` (launcher with `install-service`,
-  `remove-service` and `update`, a systemd user unit, README), then unpacks
+  `remove-service`, `update` and `password`, a systemd user unit, README), then unpacks
   the x64 one and checks it starts, answers and updates against a fake
   local release (`scripts/serve-local-release.js`).
 - **Linux installers:** `npm run dist:installers` builds
   `peerloom-seeder_<version>_{amd64,arm64}.deb` and
   `PeerLoomSeeder-<version>-{x86_64,aarch64}.AppImage` (with `.sha256`)
   from the same payload and `packaging/linux/`. The .deb installs to
-  `/opt/peerloom-seeder`, starts a systemd user service for the installing
-  user and adds a polkit rule so `peerloom-seeder update` installs the next
-  .deb without a password (`updater-helper.sh` checks the checksum again).
+  `/opt/peerloom-seeder` and starts a systemd user service for the installing
+  user. `peerloom-seeder update` asks for the password to install the next
+  .deb (`updater-helper.sh` checks it again as root).
   The AppImage sets up the same service when first opened from the desktop.
   The build installs the x64 .deb with apt in a Debian 12 container (podman)
   and runs both, checking each one's update path.

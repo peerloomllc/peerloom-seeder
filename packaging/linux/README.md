@@ -56,8 +56,8 @@ release and prints a line when there is one. To install it:
 
     ~/peerloom-seeder/peerloom-seeder update
 
-That downloads the release for this machine, checks it against its
-published checksum, replaces the program and restarts the service if it is
+That downloads the release for this machine, checks that
+PeerLoom signed it, replaces the program and restarts the service if it is
 running. Your data is not touched. Set `SEEDER_NO_UPDATE_CHECK=1` to turn the
 check off.
 

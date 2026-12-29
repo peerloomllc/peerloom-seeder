@@ -8,7 +8,8 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { serveRelease } = require('../scripts/serve-local-release')
-const { createUpdates, CONFIG } = require('../host/updates')
+const crypto = require('node:crypto')
+const { createUpdates, verifyDownload, CONFIG } = require('../host/updates')
 const { selectAsset } = require('../host/vendor/peerloom-host/update-apply')
 
 const NAMES = (v) => [
@@ -87,4 +88,28 @@ test('SEEDER_NO_UPDATE_CHECK turns it off', () => {
   assert.equal(s.available, false)
   assert.equal(s.off, 'SEEDER_NO_UPDATE_CHECK')
   u.stop()
+})
+
+test('verify takes only a download with our signature on its checksum', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pls-verify-'))
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519')
+  const key = publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
+  const file = path.join(dir, 'peerloom-seeder_0.2.0_amd64.deb')
+  const put = (body, digest = crypto.createHash('sha256').update(body).digest('hex'), name = path.basename(file)) => {
+    const line = digest + '  ' + name + '\n'
+    fs.writeFileSync(file, body)
+    fs.writeFileSync(file + '.sha256', line)
+    fs.writeFileSync(file + '.sha256.sig', crypto.sign(null, Buffer.from(line), privateKey).toString('base64'))
+  }
+  try {
+    put('good')
+    await verifyDownload(file, key)
+    await assert.rejects(verifyDownload(file), /not signed by PeerLoom/)
+    fs.writeFileSync(file, 'changed after')
+    await assert.rejects(verifyDownload(file, key), /does not match/)
+    put('good', undefined, 'peerloom-seeder_0.1.0_amd64.deb')
+    await assert.rejects(verifyDownload(file, key), /is not for/)
+    fs.rmSync(file + '.sha256.sig')
+    await assert.rejects(verifyDownload(file, key), /ENOENT/)
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })

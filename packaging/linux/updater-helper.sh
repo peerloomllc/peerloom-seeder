@@ -1,22 +1,29 @@
 #!/bin/bash
-# Installs a PeerLoom Seeder .deb update as root, through pkexec (from
-# PearCircle's seeder). `peerloom-seeder update` downloads the .deb and checks
-# its .sha256; this checks the file again before `dpkg -i`, so the polkit rule
-# (one user, this one root-owned script) cannot be used to install anything
-# else.
+# Installs a PeerLoom Seeder .deb update as root. `peerloom-seeder update` has
+# downloaded and checked it and starts this through sudo or pkexec, which ask
+# for the password. This checks it again before `dpkg -i`: signed by PeerLoom, a
+# peerloom-seeder package, and newer than the installed one.
 #
-# Usage: pkexec /opt/peerloom-seeder/updater-helper.sh <deb> <sha256> <user> <version>
+# Usage: sudo /opt/peerloom-seeder/updater-helper.sh <deb> <user>
+# with <deb>.sha256 and <deb>.sha256.sig beside the .deb.
 set -euo pipefail
 DEB="${1:-}"
-WANT_SHA="${2:-}"
-TARGET_USER="${3:-}"
-VERSION="${4:-}"
+TARGET_USER="${2:-}"
+here=/opt/peerloom-seeder
 log () { echo "[peerloom-seeder updater] $*"; }
 if [ -z "$TARGET_USER" ] && [ -n "${PKEXEC_UID:-}" ]; then TARGET_USER="$(getent passwd "$PKEXEC_UID" | cut -d: -f1)"; fi
-[ -n "$DEB" ] && [ -f "$DEB" ] || { log "no .deb at '$DEB'; nothing changed"; exit 1; }
-GOT_SHA="$(sha256sum "$DEB" | awk '{print $1}')"
-if [ -z "$WANT_SHA" ] || [ "$GOT_SHA" != "$WANT_SHA" ]; then log "checksum does not match; nothing changed"; exit 1; fi
+# Root-owned copies, so nothing can change between the checks and the install.
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+for f in "$DEB" "$DEB.sha256" "$DEB.sha256.sig"; do
+  [ -f "$f" ] || { log "no file at '$f'; nothing changed"; exit 1; }
+  cp "$f" "$work/"
+done
+DEB="$work/$(basename "$DEB")"
+"$here/node" "$here/host/server.js" verify "$DEB" || { log "nothing changed"; exit 1; }
 [ "$(dpkg-deb -f "$DEB" Package)" = peerloom-seeder ] || { log "that is not a peerloom-seeder package; nothing changed"; exit 1; }
+VERSION="$(dpkg-deb -f "$DEB" Version)"
+dpkg --compare-versions "$VERSION" gt "$(dpkg-query -W -f '${Version}' peerloom-seeder)" || { log "$VERSION is not newer than the installed version; nothing changed"; exit 1; }
 dpkg -i "$DEB" || { log "dpkg could not install $VERSION"; exit 1; }
 # Last: restarting ends the service this was started from.
 if [ -n "$TARGET_USER" ] && [ "$TARGET_USER" != root ]; then

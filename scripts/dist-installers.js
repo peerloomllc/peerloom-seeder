@@ -5,16 +5,16 @@
 // Node) and the launcher from packaging/linux/.
 //
 // The .deb installs to /opt/peerloom-seeder, links /usr/bin/peerloom-seeder,
-// and its postinst starts a systemd user service for the installing user and
-// adds a polkit rule so `peerloom-seeder update` can install the next .deb
-// without a password (updater-helper.sh). The AppImage sets up the same
-// service when first opened from the desktop.
+// and its postinst starts a systemd user service for the installing user.
+// `peerloom-seeder update` installs the next .deb with updater-helper.sh,
+// after asking for the password. The AppImage sets up the same service when
+// first opened from the desktop.
 //
 // Then checks the x64 builds: the .deb installs with apt in a Debian 12
-// container (podman), runs and answers on its dashboard, and its updater refuses a
-// wrong checksum and installs the right one; the AppImage runs and answers,
-// and its `update` refuses a wrong checksum and replaces the file with a
-// right one.
+// container (podman), runs and answers on its dashboard, and its updater
+// installs a newer signed .deb and refuses anything else; the AppImage runs
+// and answers, and its `update` refuses a wrong checksum or signature and
+// replaces the file with a right one.
 //
 // Usage: node scripts/dist-installers.js [x64|arm64]   (default both)
 const crypto = require('crypto')
@@ -23,12 +23,14 @@ const os = require('os')
 const path = require('path')
 const { execFileSync, spawn } = require('child_process')
 const { stage } = require('./stage')
+const { serveRelease, testSigner } = require('./serve-local-release')
 
 const root = path.join(__dirname, '..')
 const version = require(path.join(root, 'package.json')).version
 const outDir = path.join(root, 'dist', 'pkg')
 const linux = path.join(root, 'packaging', 'linux')
 const cache = path.join(root, 'dist', 'cache')
+const SIGNING_KEY = /SIGNING_KEY = '([^']+)'/.exec(fs.readFileSync(path.join(root, 'host', 'vendor', 'peerloom-host', 'update-apply.js'), 'utf8'))[1]
 const ARCH = {
   x64: { deb: 'amd64', appimage: 'x86_64' },
   arm64: { deb: 'arm64', appimage: 'aarch64' }
@@ -65,7 +67,6 @@ async function buildDeb (arch, staged) {
   addLauncher(opt)
   fs.writeFileSync(path.join(opt, 'INSTALL_KIND'), 'deb\n')
   copy(path.join(linux, 'updater-helper.sh'), path.join(opt, 'updater-helper.sh'), 0o755)
-  copy(path.join(linux, 'updater-helper.rules.in'), path.join(opt, 'updater-helper.rules.in'))
   fs.mkdirSync(path.join(pkg, 'usr', 'bin'), { recursive: true })
   fs.symlinkSync('/opt/peerloom-seeder/peerloom-seeder', path.join(pkg, 'usr', 'bin', 'peerloom-seeder'))
   copy(path.join(linux, 'peerloom-seeder.desktop'), path.join(pkg, 'usr', 'share', 'applications', 'peerloom-seeder.desktop'))
@@ -118,10 +119,27 @@ async function buildAppImage (arch, staged) {
 
 function podman (args, opts = {}) { return execFileSync('podman', args, { encoding: 'utf8', ...opts }) }
 
+const nextVersion = version.replace(/\d+$/, (n) => String(Number(n) + 1))
+
+// The same package with the next version number, in its own folder.
+function nextDeb (deb) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'peerloom-seeder-deb-'))
+  const tree = path.join(dir, 'tree')
+  execFileSync('dpkg-deb', ['-R', deb, tree])
+  const control = path.join(tree, 'DEBIAN', 'control')
+  fs.writeFileSync(control, fs.readFileSync(control, 'utf8').replace(/^Version: .*$/m, 'Version: ' + nextVersion))
+  const next = path.join(dir, path.basename(deb).replace(version, nextVersion))
+  execFileSync('dpkg-deb', ['--build', '--root-owner-group', '-Znone', tree, next], { stdio: ['ignore', 'ignore', 'inherit'] })
+  fs.rmSync(tree, { recursive: true })
+  return next
+}
+
 function smokeDeb (deb) {
   const name = 'peerloom-seeder-deb-smoke-' + process.pid
   const dir = path.dirname(deb)
-  podman(['run', '-d', '--name', name, '-v', dir + ':/pkg:ro,Z', 'docker.io/library/debian:12-slim', 'sleep', '600'])
+  const next = nextDeb(deb)
+  const signer = testSigner()
+  podman(['run', '-d', '--name', name, '-v', dir + ':/pkg:ro,Z', '-v', path.dirname(next) + ':/next:Z', 'docker.io/library/debian:12-slim', 'sleep', '600'])
   const sh = (cmd) => podman(['exec', name, 'bash', '-c', cmd])
   try {
     // As people install it: apt pulls in systemd.
@@ -133,20 +151,40 @@ function smokeDeb (deb) {
     const s = JSON.parse(status.trim().split('\n').pop())
     if (s.version !== version || s.deviceLimitBytes !== 25e9) fail('.deb dashboard status: ' + status)
     console.log('ok - .deb installs in Debian 12, runs and its dashboard answers')
-    const bad = (() => { try { sh('/opt/peerloom-seeder/updater-helper.sh /pkg/' + path.basename(deb) + ' ' + '0'.repeat(64) + ' root ' + version); return 'installed' } catch (e) { return String(e.stdout) } })()
-    if (!bad.includes('checksum does not match')) fail('updater-helper took a wrong checksum: ' + bad)
-    const good = sh('/opt/peerloom-seeder/updater-helper.sh /pkg/' + path.basename(deb) + ' ' + sha256(deb) + ' root ' + version + ' 2>&1')
-    if (!good.includes('installed ' + version)) fail('updater-helper did not install: ' + good)
-    console.log('ok - .deb updater refuses a wrong checksum and installs a right one')
+    const update = (file) => { try { return sh('/opt/peerloom-seeder/updater-helper.sh ' + file + ' root 2>&1') } catch (e) { return String(e.stdout) } }
+    const nextIn = '/next/' + path.basename(next)
+    const refuses = (what, file, why) => {
+      const out = update(file)
+      if (!out.includes(why) || sh("dpkg-query -W -f '${Version}' peerloom-seeder") !== version) fail('updater-helper took ' + what + ': ' + out)
+    }
+    writeSum(next)
+    refuses('a package with no signature', nextIn, 'no file at')
+    signer.sign(next)
+    refuses('a package someone else signed', nextIn, 'not signed by PeerLoom')
+    // From here on the installed copy trusts the test key.
+    sh("sed -i 's#" + SIGNING_KEY + '#' + signer.key + "#' /opt/peerloom-seeder/host/server.js && grep -q '" + signer.key + "' /opt/peerloom-seeder/host/server.js")
+    fs.writeFileSync(next + '.sha256', '0'.repeat(64) + '  ' + path.basename(next) + '\n')
+    signer.sign(next)
+    refuses('a wrong checksum', nextIn, 'does not match')
+    const same = path.join(path.dirname(next), path.basename(deb))
+    fs.copyFileSync(deb, same)
+    writeSum(same)
+    signer.sign(same)
+    refuses('a version that is not newer', '/next/' + path.basename(same), 'is not newer')
+    writeSum(next)
+    signer.sign(next)
+    const good = update(nextIn)
+    if (!good.includes('installed ' + nextVersion)) fail('updater-helper did not install: ' + good)
+    console.log('ok - .deb updater installs a newer signed package and nothing else')
     sh('dpkg -r peerloom-seeder >/dev/null 2>&1; test ! -e /opt/peerloom-seeder/peerloom-seeder')
     console.log('ok - .deb removes cleanly')
   } finally {
     try { podman(['rm', '-f', name], { stdio: 'ignore' }) } catch {}
+    fs.rmSync(path.dirname(next), { recursive: true, force: true })
   }
 }
 
 async function smokeAppImage (appImage) {
-  const { serveRelease } = require('./serve-local-release')
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'peerloom-seeder-appimage-'))
   const app = path.join(scratch, 'PeerLoomSeeder.AppImage')
   fs.copyFileSync(appImage, app)
@@ -177,27 +215,36 @@ async function smokeAppImage (appImage) {
     console.log('ok - AppImage runs and its dashboard answers')
 
     // A fake next release holding a marked copy, so a replaced file shows.
-    const next = version.replace(/\d+$/, (n) => String(Number(n) + 1))
+    const signer = testSigner()
     const rel = path.join(scratch, 'release')
     fs.mkdirSync(rel)
-    const nextName = 'PeerLoomSeeder-' + next + '-x86_64.AppImage'
+    const nextName = 'PeerLoomSeeder-' + nextVersion + '-x86_64.AppImage'
     fs.copyFileSync(appImage, path.join(rel, nextName))
     fs.appendFileSync(path.join(rel, nextName), 'next')
-    const server = await serveRelease({ version: next, dir: rel })
-    const run = () => new Promise((resolve) => {
-      const p = spawn(app, ['update'], { env: { ...env, SEEDER_UPDATE_LATEST_URL: 'http://127.0.0.1:' + server.address().port + '/latest' } })
+    const server = await serveRelease({ version: nextVersion, dir: rel })
+    const run = (key = signer.key) => new Promise((resolve) => {
+      const p = spawn(app, ['update'], { env: { ...env, SEEDER_UPDATE_KEY: key, SEEDER_UPDATE_LATEST_URL: 'http://127.0.0.1:' + server.address().port + '/latest' } })
       let out = ''
       p.stdout.on('data', (d) => { out += d })
+      p.stderr.on('data', (d) => { out += d })
       p.on('exit', (code) => resolve({ code, out }))
     })
     try {
-      fs.writeFileSync(path.join(rel, nextName + '.sha256'), '0'.repeat(64) + '  ' + nextName + '\n')
-      const bad = await run()
-      if (bad.code === 0 || !bad.out.includes('checksum does not match') || sha256(app) !== sha256(appImage)) fail('AppImage update took a wrong checksum:\n' + bad.out)
-      writeSum(path.join(rel, nextName))
+      const refused = async (why, key) => {
+        const r = await run(key)
+        if (r.code === 0 || !r.out.includes(why) || sha256(app) !== sha256(appImage)) fail('AppImage update was not refused (' + why + '):\n' + r.out)
+      }
+      const nextFile = path.join(rel, nextName)
+      fs.writeFileSync(nextFile + '.sha256', '0'.repeat(64) + '  ' + nextName + '\n')
+      await refused('no signed')
+      signer.sign(nextFile)
+      await refused('does not match')
+      writeSum(nextFile)
+      signer.sign(nextFile)
+      await refused('not signed by PeerLoom', '')
       const good = await run()
       if (good.code !== 0 || sha256(app) !== sha256(path.join(rel, nextName))) fail('AppImage update did not replace the file:\n' + good.out)
-      console.log('ok - AppImage update refuses a wrong checksum and replaces itself with a right one')
+      console.log('ok - AppImage update refuses a wrong checksum or signature and replaces itself with a right one')
     } finally { server.close() }
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true })
