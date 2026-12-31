@@ -447,12 +447,18 @@ if ! $SKIP_UMBREL && $UMBREL_BUILT; then
     fi
     _umbrel_bump "$_store/$APP_ID" "$APP_VERSION" "$_digest" "$_store_notes"
     git -C "$_store" diff --stat HEAD
-    if _ask "Open the PeerLoom community store PR for $APP_VERSION?" y; then
+    if _ask "Publish $APP_VERSION to the PeerLoom community store? (Opens and merges a PR.)" y; then
       git -C "$_store" add -A
       git -C "$_store" commit -qm "$APP_ID: $APP_VERSION"
       git -C "$_store" push -q -f origin "$APP_ID-v$APP_VERSION"
       (cd "$_store" && gh pr create --base master --title "$APP_ID: $APP_VERSION" \
         --body "Image pinned to the multi-arch manifest-list digest ($_digest).") || echo "    WARNING: could not open the store PR."
+      # Boxes only see the new version once this is merged (1.0.2 sat open for three weeks).
+      if gh pr merge "$APP_ID-v$APP_VERSION" --repo peerloomllc/peerloom-umbrel-app-store --squash --delete-branch >/dev/null; then
+        echo "    Merged. The PeerLoom community store offers $APP_VERSION."
+      else
+        echo "    WARNING: could not merge the store PR. Merge it by hand, or the PeerLoom community store stays on the old version."
+      fi
     fi
     # The official store: a bump PR once the app is listed there. The first
     # listing is its own review, opened by hand.
