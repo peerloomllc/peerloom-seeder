@@ -61,6 +61,7 @@ const CORE = 'core/'
 const DROP = 'drop/'
 const RETAIN = 'retain/' // space -> { ms, by, at }
 const RETAIN_MARK = 'retainmark/' // space/core/padded time -> { length }
+const NEWEST = 'newest/' // space/core -> { by, at }
 const KEYRING = 'keyring/'
 const CONFIG_LIMIT = 'config/deviceLimitBytes'
 const MAX_BYTES = 100e9 // for everything stored, blind-peer's own default
@@ -81,6 +82,16 @@ class Seeder extends BlindPeer {
     super(dataDir + '/blind-peer', opts)
     this.rules = opts.rules
     this.turns = new WeakMap() // stream -> its last request being admitted
+  }
+
+  _oncoreopen (core) {
+    super._oncoreopen(core)
+    const tracker = this.activeReplication.get(hex(core.discoveryKey))
+    if (!tracker) return
+    tracker.core.on('download', (index) => {
+      if (this.closing || index >= tracker.core.length - 1) return
+      if (this.rules.onDownloadBelowTip) this.rules.onDownloadBelowTip(tracker.core.key)
+    })
   }
 
   async _onaddcore (stream, record) {
@@ -159,6 +170,22 @@ async function createSeeder ({ dataDir, bootstrap = null, log = () => {}, stateN
   }
   const limitRecord = await state.get(CONFIG_LIMIT)
   let deviceLimitBytes = limitRecord?.value?.bytes ?? null
+
+  const newestBySpace = new Map() // space -> Set of core keys (hex)
+  const newestCoreSpaces = new Map() // core key (hex) -> Set of spaces
+  function addNewestIndex (space, coreHex) {
+    let cores = newestBySpace.get(space)
+    if (!cores) { cores = new Set(); newestBySpace.set(space, cores) }
+    cores.add(coreHex)
+    let spaces = newestCoreSpaces.get(coreHex)
+    if (!spaces) { spaces = new Set(); newestCoreSpaces.set(coreHex, spaces) }
+    spaces.add(space)
+  }
+  for await (const { key } of state.createReadStream({ gt: NEWEST, lt: NEWEST + '~' })) {
+    const rest = key.slice(NEWEST.length)
+    const slash = rest.indexOf('/')
+    if (slash > 0) addNewestIndex(rest.slice(0, slash), rest.slice(slash + 1))
+  }
 
   // locator -> { signKey, seq, by: Set of device keys that put or claimed it }
   const keyrings = new Map()
@@ -248,6 +275,11 @@ async function createSeeder ({ dataDir, bootstrap = null, log = () => {}, stateN
       const batch = state.batch()
       for (const key of keys) if (key) await batch.put(CORE + space + '/' + hex(key), {})
       await batch.flush()
+    },
+
+    onDownloadBelowTip (coreKey) {
+      if (!newestCoreSpaces.has(hex(coreKey))) return
+      trimNewest(coreKey, { forceClear: true }).catch((e) => log('could not clear late newest block: ' + e.message))
     }
   }
 
@@ -284,6 +316,7 @@ async function createSeeder ({ dataDir, bootstrap = null, log = () => {}, stateN
       await state.del(SPACE + space)
       await state.del(DROP + space)
       await forgetRetention(space)
+      await forgetNewest(space)
       usage.clear()
       log('dropped space ' + space.slice(0, 8) + ' (' + n + ' cores)')
     }
@@ -388,6 +421,99 @@ async function createSeeder ({ dataDir, bootstrap = null, log = () => {}, stateN
     return ms ? Math.round(ms / DAY_MS) : null
   }
 
+  // --- newest-only cores --------------------------------------------------
+
+  async function forgetNewest (space) {
+    const prefix = NEWEST + space + '/'
+    for await (const { key } of state.createReadStream({ gt: prefix, lt: prefix + '~' })) await state.del(key)
+    const cores = newestBySpace.get(space)
+    if (cores) {
+      for (const coreHex of cores) {
+        const spaces = newestCoreSpaces.get(coreHex)
+        if (spaces) {
+          spaces.delete(space)
+          if (!spaces.size) newestCoreSpaces.delete(coreHex)
+        }
+      }
+      newestBySpace.delete(space)
+    }
+  }
+
+  async function isTrackedNewestCore (coreHex) {
+    const spaces = newestCoreSpaces.get(coreHex)
+    if (!spaces) return false
+    for (const space of spaces) {
+      if (!allowed.has(space)) continue
+      if ((await state.get(CORE + space + '/' + coreHex)) !== null) return true
+    }
+    return false
+  }
+
+  const trimming = new Set()
+  const trimPending = new Map() // coreHex -> forceClear
+  async function trimNewest (coreKey, { forceClear = false } = {}) {
+    const coreHex = hex(coreKey)
+    if (!(await isTrackedNewestCore(coreHex))) return
+    if (trimming.has(coreHex)) {
+      trimPending.set(coreHex, !!trimPending.get(coreHex) || forceClear)
+      return
+    }
+    trimming.add(coreHex)
+    let wantForce = forceClear
+    try {
+      while (!peer.closing) {
+        trimPending.delete(coreHex)
+        const tracker = peer.activeReplication.get(hex(discoveryKey(coreKey)))
+        let len = 0
+        if (tracker) {
+          len = tracker.core.length
+        } else {
+          const core = peer.store.get({ key: coreKey })
+          try { await core.ready(); len = core.length } finally { await core.close().catch(() => {}) }
+        }
+        if (len > 1) {
+          const cleared = await clearBelow(coreKey, len - 1)
+          // Blocks requested before downloadRange moved up can land after
+          // blocksCleared is already len - 1; clear them too.
+          if (!cleared && wantForce && tracker && tracker.record && !tracker.record.announce && (tracker.record.blocksCleared || 0) >= len - 1) {
+            await tracker.core.clear(0, len - 1).catch(() => {})
+          }
+        }
+        if (!trimPending.has(coreHex)) break
+        wantForce = !!trimPending.get(coreHex)
+      }
+    } catch (e) {
+      log('could not trim newest core: ' + e.message)
+    } finally {
+      trimming.delete(coreHex)
+      trimPending.delete(coreHex)
+    }
+  }
+
+  async function setNewest (space, cores, device) {
+    if (!Array.isArray(cores) || cores.some((k) => typeof k !== 'string' || !/^[0-9a-f]{64}$/.test(k))) {
+      throw new Error('cores must be a list of core keys')
+    }
+    const unique = [...new Set(cores)]
+    if (!unique.length) return 0
+    const now = Date.now()
+    const batch = state.batch()
+    for (const coreHex of unique) {
+      await batch.put(NEWEST + space + '/' + coreHex, { by: device, at: now })
+      const marks = RETAIN_MARK + space + '/' + coreHex + '/'
+      for await (const { key } of state.createReadStream({ gt: marks, lt: marks + '~' })) await batch.del(key)
+    }
+    await batch.flush()
+    for (const coreHex of unique) addNewestIndex(space, coreHex)
+    for (const coreHex of unique) {
+      if ((await state.get(CORE + space + '/' + coreHex)) !== null) {
+        await trimNewest(b4a.from(coreHex, 'hex'))
+      }
+    }
+    log('space ' + space.slice(0, 8) + ' keeps only the newest entry for ' + unique.length + ' core(s)')
+    return unique.length
+  }
+
   // Clears blocks 0..length of a core the way blind-peer's own gc does for a
   // whole core: the record's cleared count moves up, so the download range
   // starts there and the cleared blocks are not fetched again. Bytes cleared
@@ -413,7 +539,7 @@ async function createSeeder ({ dataDir, bootstrap = null, log = () => {}, stateN
       tracker.downloadRange = tracker.core.download({ start: upto, end: -1 })
       await tracker.core.clear(0, upto)
       peer.db.updateCore(rec, tracker.id)
-      await peer.db.flush()
+      await peer.flush()
       usage.clear()
       return upto
     } finally {
@@ -433,6 +559,7 @@ async function createSeeder ({ dataDir, bootstrap = null, log = () => {}, stateN
       const prefix = CORE + space + '/'
       for await (const { key } of state.createReadStream({ gt: prefix, lt: prefix + '~' })) {
         const coreHex = key.slice(prefix.length)
+        if (newestBySpace.get(space)?.has(coreHex)) continue
         const rec = await peer.db.getCoreRecord(b4a.from(coreHex, 'hex'))
         if (!rec) continue
         const marks = RETAIN_MARK + space + '/' + coreHex + '/'
@@ -458,9 +585,74 @@ async function createSeeder ({ dataDir, bootstrap = null, log = () => {}, stateN
   const dropTimer = setInterval(() => runDrops().catch((e) => log('drop sweep failed: ' + e.message)), DROP_SWEEP_MS)
   if (dropTimer.unref) dropTimer.unref()
 
+  // A newest-only core can stall behind a writer that clears earlier blocks
+  // while syncing. Reopen it fresh after 3 stuck checks (~9s).
+  let newestFreshBusy = false
+  async function freshNewest () {
+    if (newestFreshBusy || peer.closing || !newestCoreSpaces.size) return
+    newestFreshBusy = true
+    try {
+      for (const tracker of Array.from(peer.activeReplication.values())) {
+        const core = tracker && tracker.core
+        if (!core || core.closing || core.closed || !core.length || !Array.isArray(core.peers)) continue
+        if (tracker.record && tracker.record.announce) continue
+        const coreHex = hex(core.key)
+        if (!newestCoreSpaces.has(coreHex)) continue
+        if (core._newestLastLen !== core.length) {
+          core._newestLastLen = core.length
+          core._newestStuck = 0
+        }
+        if (!core.peers.some((p) => p.remoteLength > core.length)) {
+          core._newestStuck = 0
+          continue
+        }
+        if ((core._newestStuck = (core._newestStuck || 0) + 1) < 3) continue
+        if (!(await isTrackedNewestCore(coreHex))) continue
+        const coreKey = core.key
+        const conns = []
+        for (const [conn, cores] of peer._coresPerConnection) {
+          const old = cores.get(coreHex)
+          if (!old) continue
+          cores.delete(coreHex)
+          await old.close().catch(() => {})
+          if (!conn.destroying && !conn.destroyed) conns.push({ conn, cores })
+        }
+        if (tracker.record) {
+          tracker.record.length = 0
+          tracker.record.blocksCleared = 0
+          tracker.record.bytesCleared = 0
+          tracker.record.bytesAllocated = 0
+          peer.db.updateCore(tracker.record, tracker.id)
+          await peer.flush()
+          usage.clear()
+        }
+        log('reopening stuck newest core ' + coreHex.slice(0, 8) + ' (len ' + core.length + ')')
+        await core.purge().catch((e) => log('could not purge stuck newest core: ' + e.message))
+        for (const { conn, cores } of conns) {
+          if (conn.destroying || conn.destroyed) continue
+          const fresh = peer.store.get({ key: coreKey })
+          cores.set(coreHex, fresh)
+          await fresh.ready()
+          if (!conn.destroying && !conn.destroyed) fresh.replicate(conn)
+        }
+      }
+    } finally {
+      newestFreshBusy = false
+    }
+  }
+
+  const newestTimer = setInterval(() => freshNewest().catch((e) => log('newest fresh check failed: ' + e.message)), 3000)
+  if (newestTimer.unref) newestTimer.unref()
+
   // blind-peer turns a number into a range of 64 ports; [port, port + 1] is
   // exactly this one, which is what a single forwarded port needs.
   const peer = new Seeder(dataDir, { bootstrap, rules, trustedPubKeys: [...paired].map((k) => b4a.from(k, 'hex')), ...(port ? { port: [port, port + 1] } : {}) })
+  peer.on('core-activity', (core, rec) => {
+    if (!core || core.length <= 1) return
+    if (rec && (rec.blocksCleared || 0) >= core.length - 1) return
+    if (!newestCoreSpaces.has(hex(core.key))) return
+    trimNewest(core.key).catch((e) => log('could not trim newest core: ' + e.message))
+  })
   await peer.listen()
   const seederKey = peer.publicKey
 
@@ -640,7 +832,7 @@ async function createSeeder ({ dataDir, bootstrap = null, log = () => {}, stateN
         if (m.t === 'keyring-put') return reply(await putKeyring(m.rec, remote))
         if (m.t === 'keyring-get') return reply({ rec: await getKeyring(m.locator) })
         if (m.t === 'keyring-claim') return reply(await claimKeyring(m, conn))
-        if (m.t !== 'drop' && m.t !== 'keep' && m.t !== 'retain') return
+        if (m.t !== 'drop' && m.t !== 'keep' && m.t !== 'retain' && m.t !== 'newest') return
         if (!paired.has(remote)) return msg.send({ t: 'no', reason: 'Only paired devices can ask for that' })
         if (typeof m.bootstrap !== 'string' || !allowed.has(m.bootstrap)) return msg.send({ t: 'no', reason: 'This seeder does not hold that' })
         if (m.t === 'keep') return msg.send({ t: 'ok', cancelled: await keep(m.bootstrap, remote) })
@@ -649,6 +841,9 @@ async function createSeeder ({ dataDir, bootstrap = null, log = () => {}, stateN
         if (!(registrants.get(m.bootstrap) || new Set()).has(remote)) return msg.send({ t: 'no', reason: 'This device does not back that up here' })
         if (m.t === 'retain') {
           try { return msg.send({ t: 'ok', days: await setRetention(m.bootstrap, m.days, remote) }) } catch (e) { return msg.send({ t: 'no', reason: e.message }) }
+        }
+        if (m.t === 'newest') {
+          try { return msg.send({ t: 'ok', count: await setNewest(m.bootstrap, m.cores, remote) }) } catch (e) { return msg.send({ t: 'no', reason: e.message }) }
         }
         msg.send({ t: 'ok', due: await scheduleDrop(m.bootstrap, m.afterMs) })
       }
@@ -678,6 +873,7 @@ async function createSeeder ({ dataDir, bootstrap = null, log = () => {}, stateN
   async function close () {
     clearInterval(dropTimer)
     clearInterval(retainTimer)
+    clearInterval(newestTimer)
     clearInterval(fitTimer)
     closePairing()
     await peer.close()
